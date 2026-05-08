@@ -1,0 +1,1616 @@
+---
+title: "Final Project STAT663 Markdown"
+author: "Aaron Pongsugree"
+date: "2024-12-10"
+output: html_document
+---
+Data Preprocessing
+```{r}
+## DATA CLEANING AND COMBINING
+# STATE-LEVEL
+files <- list.files(path = "data", 
+                    pattern = "*.csv", 
+                    full.names = TRUE)
+
+#separating the files by state and county
+state_files <- files[grep("sc-est", files)]
+state_files
+
+# state-level function processing and reading
+# Read 2010-2020 data
+data_2010_2020 <- read_csv(state_files[grep("2020-alldata6", state_files)]) %>%
+  filter(SUMLEV == 40) %>%
+  select(
+    SUMLEV,
+    REGION,
+    DIVISION,
+    STATE,
+    NAME,
+    SEX,
+    ORIGIN,
+    RACE,
+    AGE,
+    CENSUS2010POP,
+    ESTIMATESBASE2010,
+    POPESTIMATE2010,
+    POPESTIMATE2011,
+    POPESTIMATE2012,
+    POPESTIMATE2013,
+    POPESTIMATE2014,
+    POPESTIMATE2015,
+    POPESTIMATE2016,
+    POPESTIMATE2017,
+    POPESTIMATE2018,
+    POPESTIMATE2019
+  )
+
+# Read 2020-2023 data
+data_2020_2023 <- read_csv(state_files[grep("2023-alldata6", state_files)]) %>%
+  filter(SUMLEV == 40) %>%
+  select(
+    SUMLEV,
+    REGION,
+    DIVISION,
+    STATE,
+    NAME,
+    SEX,
+    ORIGIN,
+    RACE,
+    AGE,
+    ESTIMATESBASE2020,
+    POPESTIMATE2020,
+    POPESTIMATE2021,
+    POPESTIMATE2022,
+    POPESTIMATE2023
+  )
+
+# Combine the datasets
+state_data <- data_2010_2020 %>%
+  inner_join(
+    data_2020_2023 %>% select(STATE, SEX, ORIGIN, RACE, AGE, ESTIMATESBASE2020, POPESTIMATE2020:POPESTIMATE2023),
+    by = c("STATE", "SEX", "ORIGIN", "RACE", "AGE")
+  )
+
+str(state_data)
+
+state_data_filtered <- state_data %>%
+  mutate(
+    RACE = case_when(
+      RACE == 1 ~ "White Alone",
+      RACE == 2 ~ "Black or African American Alone",
+      RACE == 3 ~ "American Indian and Alaska Native Alone", 
+      RACE == 4 ~ "Asian Alone",
+      RACE == 5 ~ "Native Hawaiian and Other Pacific Islander Alone",
+      RACE == 6 ~ "Multiracial"
+    ),
+    ORIGIN = case_when(
+      ORIGIN == 0 ~ "TOTAL ORIGIN",
+      ORIGIN == 1 ~ "Not Hispanic",
+      ORIGIN == 2 ~ "Hispanic"
+    ),
+    SEX = case_when(
+      SEX == 0 ~ "TOTAL SEX",
+      SEX == 1 ~ "MALE",
+      SEX == 2 ~ "FEMALE"
+    )
+  ) %>%
+  select(
+    STATE, NAME, SEX, ORIGIN, RACE,
+    CENSUS2010POP, ESTIMATESBASE2010,
+    starts_with("POPESTIMATE"), 
+    ESTIMATESBASE2020
+  ) %>%
+  group_by(STATE, NAME, SEX, ORIGIN, RACE) %>%
+  summarise(
+    across(
+      c(CENSUS2010POP:POPESTIMATE2023),
+      sum
+    ),
+    .groups = 'drop'
+  )
+
+str(state_data_filtered)
+
+
+# Get state geometry data and prepare it
+states_sf <- st_as_sf(maps::map("state", plot = FALSE, fill = TRUE)) %>%
+  mutate(NAME = stringr::str_to_title(ID))
+
+
+#COUNTY-LEVEL
+county_files <- files[grep("cc-est", files)]
+county_data_2010_2020 <- read_csv(county_files[grep("2020-alldata", county_files)])
+county_data_2020_2023 <- read_csv(county_files[grep("2023-alldata", county_files)])
+
+transform_county_data <- function(data) {
+  county_data <- data %>%
+    filter(
+      SUMLEV == 50,
+    ) %>%
+    group_by(
+      STATE, COUNTY, STNAME, CTYNAME, YEAR
+    ) %>%
+    summarise(
+      total_pop = first(TOT_POP),
+      white = first(WA_MALE + WA_FEMALE),
+      black = first(BA_MALE + BA_FEMALE),
+      asian = first(AA_MALE + AA_FEMALE),
+      native = first(IA_MALE + IA_FEMALE),
+      pacific = first(NA_MALE + NA_FEMALE),
+      multiracial = first(TOM_MALE + TOM_FEMALE),
+      hispanic = first(H_MALE + H_FEMALE),
+      .groups = 'drop'
+    ) %>%
+    mutate(
+      id = sprintf("%05d", as.numeric(paste0(STATE, sprintf("%03d", COUNTY)))),
+      year = case_when(
+        YEAR == 1 ~ "2010Census",
+        YEAR == 2 ~ "2010Base",
+        YEAR == 3 ~ "2010",
+        YEAR == 4 ~ "2011",
+        YEAR == 5 ~ "2012",
+        YEAR == 6 ~ "2013",
+        YEAR == 7 ~ "2014",
+        YEAR == 8 ~ "2015",
+        YEAR == 9 ~ "2016",
+        YEAR == 10 ~ "2017",
+        YEAR == 11 ~ "2018",
+        YEAR == 12 ~ "2019",
+        YEAR == 13 ~ "2020",
+        YEAR == 14 ~ "2021" 
+      )
+    ) %>%
+    select(id, state = STNAME, county = CTYNAME, year, 
+           total_pop, white, black, asian, native, pacific, multiracial, hispanic)
+  
+  # Create wide format
+  county_wide <- county_data %>%
+    pivot_wider(
+      id_cols = c(id, state, county),
+      names_from = year,
+      values_from = c(total_pop, white, black, asian, native, pacific, multiracial, hispanic)
+    )
+  
+  return(county_wide)
+}
+
+county_wide_clean2 <- transform_county_data(county_data_2010_2020)
+
+
+county_wide_clean2 <- county_wide_clean2 %>%
+  select(-contains("2020"), -contains("2021"))
+
+transform_county_data2 <- function(data) {
+  county_data <- data %>%
+    filter(
+      SUMLEV == 50,
+    ) %>%
+    group_by(
+      STATE, COUNTY, STNAME, CTYNAME, YEAR
+    ) %>%
+    summarise(
+      total_pop = first(TOT_POP),
+      white = first(WA_MALE + WA_FEMALE),
+      black = first(BA_MALE + BA_FEMALE),
+      asian = first(AA_MALE + AA_FEMALE),
+      native = first(IA_MALE + IA_FEMALE),
+      pacific = first(NA_MALE + NA_FEMALE),
+      multiracial = first(TOM_MALE + TOM_FEMALE),
+      hispanic = first(H_MALE + H_FEMALE),
+      .groups = 'drop'
+    ) %>%
+    mutate(
+      id = sprintf("%05d", as.numeric(paste0(STATE, sprintf("%03d", COUNTY)))),
+      year = case_when(
+        YEAR == 1 ~ "2020Base",
+        YEAR == 2 ~ "2020",
+        YEAR == 3 ~ "2021",
+        YEAR == 4 ~ "2022",
+        YEAR == 5 ~ "2023",
+      )
+    ) %>%
+    select(id, state = STNAME, county = CTYNAME, year, 
+           total_pop, white, black, asian, native, pacific, multiracial, hispanic)
+  
+  # Create wide format
+  county_wide <- county_data %>%
+    pivot_wider(
+      id_cols = c(id, state, county),
+      names_from = year,
+      values_from = c(total_pop, white, black, asian, native, pacific, multiracial, hispanic)
+    )
+  
+  return(county_wide)
+}
+
+county_wide_clean3 <- transform_county_data2(county_data_2020_2023)
+
+county_wide_full <- county_wide_clean2 %>%
+  inner_join(
+    county_wide_clean3,
+    by = c("id", "state", "county")
+  )
+
+str(county_wide_full)
+
+county_long <- county_wide_full %>%
+  select(id, state, county, 
+         matches("^total_pop_\\d{4}$"),
+         matches("^white_\\d{4}$"),
+         matches("^black_\\d{4}$"),
+         matches("^asian_\\d{4}$"),
+         matches("^native_\\d{4}$"),
+         matches("^pacific_\\d{4}$"),
+         matches("^multiracial_\\d{4}$"),
+         matches("^hispanic_\\d{4}$")) %>%
+  pivot_longer(
+    cols = -c(id, state, county),
+    names_to = c("demographic", "year"),
+    names_pattern = "(.+)_(\\d{4})",
+    values_to = "population"
+  ) %>%
+  pivot_wider(
+    names_from = demographic,
+    values_from = population,
+    names_glue = "{demographic}_population"
+  ) %>%
+  rename(total_population = total_pop_population) %>%
+  select(id, state, county, year, 
+         total_population, 
+         white_population, 
+         black_population, 
+         asian_population, 
+         native_population, 
+         pacific_population, 
+         multiracial_population, 
+         hispanic_population)
+str(county_long)
+
+
+
+```
+
+Config
+```{r}
+#Note: Install any missing packages using install.packages()#
+# Dashboard and UI
+library(shiny)
+library(shinydashboard)
+library(shinythemes)
+library(bslib)
+library(htmltools)
+
+# Data Manipulation
+library(tidyverse)  # includes dplyr, tidyr, stringr
+library(readr)
+library(readxl)
+library(purrr)
+
+# Visualization
+library(ggplot2)
+library(plotly)
+library(RColorBrewer)
+
+# Mapping
+library(geojsonio)
+library(leaflet)
+library(sp)
+library(sf)
+library(tigris)
+library(scales)
+
+# Time Series Analysis
+library(fable)
+library(tsibble)
+library(feasts)
+
+# Regression Modelling
+library(mgcv)
+
+#####################################
+# Global Settings
+#####################################
+
+# Set default theme for ggplot
+theme_set(theme_minimal())
+
+# Color Palettes
+total_pop_colors <- colorRampPalette(brewer.pal(9, "YlOrRd"))
+race_colors <- colorRampPalette(brewer.pal(9, "Blues"))
+
+# Mapping Settings
+options(tigris_use_cache = TRUE)
+
+#####################################
+# Constants and Parameters
+#####################################
+
+# File paths
+DATA_DIR <- "data"
+STATE_FILE_PATTERN <- "sc-est"
+COUNTY_FILE_PATTERN <- "cc-est"
+
+# Race categories mapping
+RACE_CATEGORIES <- c(
+  "1" = "White Alone",
+  "2" = "Black or African American Alone",
+  "3" = "American Indian and Alaska Native Alone",
+  "4" = "Asian Alone",
+  "5" = "Native Hawaiian and Other Pacific Islander Alone",
+  "6" = "Multiracial"
+)
+
+# Origin categories mapping
+ORIGIN_CATEGORIES <- c(
+  "0" = "TOTAL ORIGIN",
+  "1" = "Not Hispanic",
+  "2" = "Hispanic"
+)
+
+# Sex categories mapping
+SEX_CATEGORIES <- c(
+  "0" = "TOTAL SEX",
+  "1" = "MALE",
+  "2" = "FEMALE"
+)
+
+# Year range
+YEAR_START <- 2010
+YEAR_END <- 2023
+
+```
+
+UI
+```{r}
+# UI
+ui <- fluidPage(
+  theme = shinytheme("superhero"),
+  
+  titlePanel("U.S. Population Demographics By Aaron Pongsugree STAT663"),
+  
+  tabsetPanel(
+    # State-Level Tab
+    tabPanel("State-Level Demographics",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("year_state", "Select Year",
+                             choices = c(
+                                         "2011" = "POPESTIMATE2011",
+                                         "2012" = "POPESTIMATE2012",
+                                         "2013" = "POPESTIMATE2013",
+                                         "2014" = "POPESTIMATE2014",
+                                         "2015" = "POPESTIMATE2015",
+                                         "2016" = "POPESTIMATE2016",
+                                         "2017" = "POPESTIMATE2017",
+                                         "2018" = "POPESTIMATE2018",
+                                         "2019" = "POPESTIMATE2019",
+                                         "2020" = "POPESTIMATE2020",
+                                         "2021" = "POPESTIMATE2021",
+                                         "2022" = "POPESTIMATE2022",
+                                         "2023" = "POPESTIMATE2023")),
+                 
+                 selectInput("race_state", "Select Race",
+                             choices = c("ALL RACES" = "ALL RACES",
+                                         unique(state_data_filtered$RACE)),
+                             selected = "ALL RACES"),
+                 
+                 selectInput("origin_state", "Select Origin",
+                             choices = unique(state_data_filtered$ORIGIN)),
+                 
+                 selectInput("sex_state", "Select Sex",
+                             choices = unique(state_data_filtered$SEX)),
+                 
+                 width = 3
+               ),
+               mainPanel(
+                 leafletOutput("state_map", height = "500px"),
+                 plotlyOutput("state_time_series", height = "800px"),
+                 width = 9
+               )
+             )
+    ),
+    
+    # County-Level Tab
+    tabPanel("County-Level Demographics",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("year_county", 
+                             "Select Year:",
+                             choices = sort(unique(county_long$year)),
+                             selected = "2019"),
+                 
+                 selectInput("demographic", 
+                             "Select Demographic:",
+                             choices = c("Total Population" = "total_population",
+                                         "White Population" = "white_population",
+                                         "Black Population" = "black_population",
+                                         "Asian Population" = "asian_population",
+                                         "Native Population" = "native_population",
+                                         "Pacific Islander Population" = "pacific_population",
+                                         "Multiracial Population" = "multiracial_population",
+                                         "Hispanic Population" = "hispanic_population"),
+                             selected = "total_population"),
+                 
+                 selectInput("state_filter", 
+                             "Filter by State:",
+                             choices = c("All States" = "ALL", sort(unique(county_long$state)))),
+                 
+                 width = 3
+               ),
+               mainPanel(
+                 leafletOutput("county_map", height = "500px"),
+                 plotlyOutput("county_time_series", height = "800px"),
+                 width = 9
+               )
+             )
+    ),
+    
+    # Time Series Tab
+    tabPanel("Time Series",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("state_filter_ts",  # Make sure this matches the server
+                             "Select State:",
+                             choices = c("All States" = "ALL", sort(unique(county_long$state))),
+                             selected = "ALL"),
+                 width = 3
+               ),
+               mainPanel(
+                 tabsetPanel(
+                   tabPanel("Composition",
+                            plotlyOutput("racial_composition_area", height = "500px")),
+                   tabPanel("Percentages",
+                            plotlyOutput("racial_composition_percent", height = "500px")),
+                   tabPanel("Growth Rates",
+                            plotlyOutput("growth_rates", height = "500px")),
+                   tabPanel("Population Ratios",
+                            plotlyOutput("population_ratios", height = "500px"))
+                 ),
+                 width = 9
+               )
+             )
+    ),
+    
+    # Time Series Lag Tab
+    tabPanel("Time Series Lag & ACF",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("state_filter_lag", 
+                             "Select State:",
+                             choices = c("All States" = "ALL", sort(unique(county_long$state))),
+                             selected = "ALL"),
+                 selectInput("selected_race_ts",
+                             "Select Race:",
+                             choices = c("All Races" = "all", 
+                                         "White" = "white_population",
+                                         "Black" = "black_population",
+                                         "Asian" = "asian_population",
+                                         "Native" = "native_population",
+                                         "Pacific" = "pacific_population",
+                                         "Multiracial" = "multiracial_population",
+                                         "Hispanic" = "hispanic_population"),
+                             selected = "all"),
+                 width = 3
+               ),
+               mainPanel(
+                 plotlyOutput("feasts_lag", height = "400px"),
+                 plotlyOutput("feasts_acf", height = "400px"),
+                 width = 9
+               )
+             )
+    ),
+    
+    # Composition Analysis Tab
+    tabPanel("Composition Analysis",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("state_filter_comp", 
+                             "Select State:",
+                             choices = c("All States" = "ALL", sort(unique(county_long$state))),
+                             selected = "ALL"),
+                 selectInput("year_filter_comp",
+                             "Select Year:",
+                             choices = sort(unique(county_long$year), decreasing = TRUE),
+                             selected = max(county_long$year)),
+                 width = 3
+               ),
+               mainPanel(
+                 fluidRow(
+                   column(6,
+                          h4("Population Distribution by Race"),
+                          plotlyOutput("racial_bar", height = "400px")
+                   ),
+                   column(6,
+                          h4("Racial Composition (%)"),
+                          plotlyOutput("racial_pie", height = "400px")
+                   )
+                 ),
+                 width = 9
+               )
+             )
+    ),
+    # Decomposition and Forecasting
+    tabPanel("Time Series Decomposition & Forecasting",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("state_filter_decomp", 
+                             "Select State:",
+                             choices = c("All States" = "ALL", sort(unique(county_long$state))),
+                             selected = "ALL"),
+                 selectInput("demographic_decomp",
+                             "Select Demographic:",
+                             choices = c("Total Population" = "total_population",
+                                         "White Population" = "white_population",
+                                         "Black Population" = "black_population",
+                                         "Asian Population" = "asian_population",
+                                         "Native Population" = "native_population",
+                                         "Pacific Population" = "pacific_population",
+                                         "Multiracial Population" = "multiracial_population",
+                                         "Hispanic Population" = "hispanic_population")),
+                 numericInput("forecast_years", 
+                              "Number of Years to Forecast:",
+                              value = 2, min = 1, max = 5),
+                 width = 3
+               ),
+               mainPanel(
+                 tabsetPanel(
+                   tabPanel("Decomposition",
+                            plotlyOutput("decomposition_plot", height = "600px")),
+                   tabPanel("Forecasting",
+                            plotlyOutput("forecast_plot", height = "600px")),
+                   tabPanel("Model Diagnostics",
+                            plotlyOutput("model_diagnostics", height = "600px"))
+                 ),
+                 width = 9
+               )
+             )
+    ),
+    # Regression
+    tabPanel("Regression Models",
+             sidebarLayout(
+               sidebarPanel(
+                 selectInput("state_filter_reg", 
+                             "Select State:",
+                             choices = c("All States" = "ALL", sort(unique(county_long$state))),
+                             selected = "ALL"),
+                 
+                 selectInput("demographic_reg",
+                             "Select Demographic:",
+                             choices = c("Total Population" = "total_population",
+                                         "White Population" = "white_population",
+                                         "Black Population" = "black_population",
+                                         "Asian Population" = "asian_population",
+                                         "Native Population" = "native_population",
+                                         "Pacific Population" = "pacific_population",
+                                         "Multiracial Population" = "multiracial_population",
+                                         "Hispanic Population" = "hispanic_population"),
+                             selected = "total_population"),
+                 
+                 selectInput("model_type",
+                             "Select Model Type:",
+                             choices = c("All Models" = "all",
+                                         "LOESS" = "loess",
+                                         "Linear" = "linear",
+                                         "Spline" = "spline")),
+                 
+                 width = 3
+               ),
+               
+               mainPanel(
+                 plotlyOutput("regression_plot", height = "600px"),
+                 verbatimTextOutput("model_summary"),
+                 width = 9
+               )
+             )
+    ),
+  )
+)
+```
+
+
+Global
+```{r}
+##PREPARE FOR THE SYSTEM
+# color palettes
+library(RColorBrewer)
+total_pop_colors <- colorRampPalette(brewer.pal(9, "YlOrRd"))
+race_colors <- colorRampPalette(brewer.pal(9, "Blues"))
+
+# Get county geometry data
+counties_sf <- counties(cb = TRUE) %>%
+  st_transform(4326)  # Transform to WGS84
+
+# Create GEOID 
+counties_sf$GEOID <- paste0(
+  str_pad(counties_sf$STATEFP, width = 2, pad = "0"),
+  str_pad(counties_sf$COUNTYFP, width = 3, pad = "0")
+)
+
+# Get geometry data
+options(tigris_use_cache = TRUE)
+
+# Get county geometry data
+counties_sf <- counties(cb = TRUE) %>%
+  st_transform(4326)  # Transform to WGS84
+
+# Create GEOID to match with our data
+counties_sf$GEOID <- paste0(
+  str_pad(counties_sf$STATEFP, width = 2, pad = "0"),
+  str_pad(counties_sf$COUNTYFP, width = 3, pad = "0")
+)
+
+# Get states geometry data
+states_sf <- states(cb = TRUE) %>%
+  st_transform(4326)  # Transform to WGS84
+```
+
+Server
+```{r}
+# Server
+server <- function(input, output, session) {
+  #####################################
+  # REACTIVE DATA FILTERS
+  #####################################
+  
+  # Time series data filter
+  filtered_ts_data <- reactive({
+    data <- county_long
+    if (!is.null(input$state_filter_ts) && input$state_filter_ts != "ALL") {
+      data <- data %>% filter(state == input$state_filter_ts)
+    }
+    data
+  })
+  # State level data filter
+  filtered_data <- reactive({
+    req(input$race_state, input$origin_state, input$sex_state, input$year_state)
+    
+    if(input$race_state == "ALL RACES") {
+      # Sum across all races while keeping other filters
+      state_data_filtered %>%
+        filter(
+          ORIGIN == input$origin_state,
+          SEX == input$sex_state
+        ) %>%
+        group_by(NAME) %>%
+        summarise(
+          value = sum(!!sym(input$year_state)),
+          .groups = 'drop'
+        )
+    } else {
+      # Original filtering for specific race
+      state_data_filtered %>%
+        filter(
+          RACE == input$race_state,
+          ORIGIN == input$origin_state,
+          SEX == input$sex_state
+        ) %>%
+        select(NAME, !!sym(input$year_state)) %>%
+        rename(value = !!sym(input$year_state))
+    }
+  })
+  
+  # Reactive data for decomposition
+  filtered_decomp_data <- reactive({
+    req(input$state_filter_decomp)
+    data <- county_long
+    
+    # Sum all data if "All States" selected
+    if (input$state_filter_decomp == "ALL") {
+      data <- data %>%
+        group_by(year) %>%
+        summarise(
+          value = sum(!!sym(input$demographic_decomp)),
+          .groups = 'drop'
+        )
+    } else {
+      data <- data %>%
+        filter(state == input$state_filter_decomp) %>%
+        group_by(year) %>%
+        summarise(
+          value = sum(!!sym(input$demographic_decomp)),
+          .groups = 'drop'
+        )
+    }
+    
+    data %>%
+      mutate(year = as.numeric(year)) %>%
+      arrange(year) %>%
+      as_tsibble(index = year)
+  })
+  
+  # For Time Series Lag  
+  filtered_lag_data <- reactive({
+    data <- county_long
+    if (!is.null(input$state_filter_lag) && input$state_filter_lag != "ALL") {
+      data <- data %>% filter(state == input$state_filter_lag)
+    }
+    data %>%
+      group_by(year) %>%
+      summarize(across(matches("_population"), sum))
+  })
+  
+  # For Composition Analysis
+  filtered_comp_data <- reactive({
+    data <- county_long
+    if (!is.null(input$state_filter_comp) && input$state_filter_comp != "ALL") {
+      data <- data %>% filter(state == input$state_filter_comp)
+    }
+    data %>%
+      group_by(year) %>%
+      summarize(across(matches("_population"), sum))
+  })
+  
+  #####################################
+  # MAP VISUALIZATIONS
+  #####################################
+  
+  # State map
+  output$state_map <- renderLeaflet({
+    req(filtered_data())
+    
+    map_data <- states_sf %>%
+      left_join(filtered_data(), by = "NAME")
+    
+    pal <- colorNumeric(
+      palette = "viridis",
+      domain = map_data$value,
+      na.color = "#808080"
+    )
+    
+    leaflet(map_data) %>%
+      addProviderTiles(providers$CartoDB.Positron) %>%
+      addPolygons(
+        fillColor = ~pal(value),
+        weight = 2,
+        opacity = 1,
+        color = "white",
+        dashArray = "3",
+        fillOpacity = 0.7,
+        label = ~paste0(
+          NAME, ": ",
+          formatC(value, big.mark = ",", format = "f", digits = 0)
+        ),
+        highlightOptions = highlightOptions(
+          weight = 5,
+          color = "#666",
+          dashArray = "",
+          fillOpacity = 0.7,
+          bringToFront = TRUE
+        )
+      ) %>%
+      addLegend(
+        pal = pal,
+        values = ~value,
+        opacity = 0.7,
+        title = "Population",
+        position = "bottomright"
+      )
+  })
+  
+  # County map
+  output$county_map <- renderLeaflet({
+    req(input$year_county, input$demographic)
+    
+    map_data <- county_long %>%
+      filter(year == input$year_county)
+    
+    if (!is.null(input$state_filter) && input$state_filter != "ALL") {
+      map_data <- map_data %>% filter(state == input$state_filter)
+    }
+    
+    counties_to_plot <- counties_sf %>%
+      left_join(map_data, by = c("GEOID" = "id"))
+    
+    value_col <- input$demographic
+    values <- counties_to_plot[[value_col]]
+    
+    pal <- colorNumeric(
+      palette = "YlOrRd",
+      domain = values,
+      na.color = "#808080"
+    )
+    
+    # Set view based on selected state
+    view_settings <- if (!is.null(input$state_filter) && input$state_filter != "") {
+      state_bbox <- st_bbox(subset(states_sf, NAME == input$state_filter))
+      list(
+        lng = mean(c(state_bbox["xmin"], state_bbox["xmax"])),
+        lat = mean(c(state_bbox["ymin"], state_bbox["ymax"])),
+        zoom = 6
+      )
+    } else {
+      list(
+        lng = -98.5795,
+        lat = 39.8283,
+        zoom = 4
+      )
+    }
+    
+    # Create map
+    leaflet(counties_to_plot) %>%
+      addProviderTiles(providers$CartoDB.Positron) %>%
+      setView(
+        lng = view_settings$lng, 
+        lat = view_settings$lat, 
+        zoom = view_settings$zoom
+      ) %>%
+      addPolygons(
+        fillColor = ~pal(get(value_col)),
+        weight = 0.5,
+        opacity = 1,
+        color = "#FFFFFF",
+        fillOpacity = 0.7,
+        highlightOptions = highlightOptions(
+          weight = 2,
+          color = "#666",
+          fillOpacity = 0.9,
+          bringToFront = TRUE
+        ),
+        label = ~sprintf(
+          "%s: %s",
+          NAME,
+          format(round(get(value_col)), big.mark = ",")
+        )
+      ) %>%
+      addLegend(
+        "bottomright",
+        pal = pal,
+        values = values,
+        title = gsub("_", " ", tools::toTitleCase(value_col)),
+        labFormat = labelFormat(big.mark = ",")
+      )
+  })
+  
+  #####################################
+  # TIME SERIES VISUALIZATIONS
+  #####################################
+  
+  # State time series
+  output$state_time_series <- renderPlotly({
+    req(input$race_state, input$origin_state, input$sex_state)
+    
+    # Create the time series data
+    time_data <- if(input$race_state == "ALL RACES") {
+      state_data_filtered %>%
+        filter(
+          ORIGIN == input$origin_state,
+          SEX == input$sex_state
+        ) %>%
+        select(NAME, starts_with("POPESTIMATE")) %>%
+        group_by(NAME) %>%
+        summarise(across(starts_with("POPESTIMATE"), sum)) %>%
+        pivot_longer(
+          cols = starts_with("POPESTIMATE"),
+          names_to = "year",
+          values_to = "population"
+        ) %>%
+        mutate(year = as.numeric(gsub("POPESTIMATE", "", year)))
+    } else {
+      state_data_filtered %>%
+        filter(
+          RACE == input$race_state,
+          ORIGIN == input$origin_state,
+          SEX == input$sex_state
+        ) %>%
+        select(NAME, starts_with("POPESTIMATE")) %>%
+        pivot_longer(
+          cols = starts_with("POPESTIMATE"),
+          names_to = "year",
+          values_to = "population"
+        ) %>%
+        mutate(year = as.numeric(gsub("POPESTIMATE", "", year)))
+    }
+    
+    # Calculate average population for grouping
+    time_data <- time_data %>%
+      group_by(NAME) %>%
+      mutate(avg_pop = mean(population)) %>%
+      ungroup() %>%
+      mutate(pop_group = case_when(
+        avg_pop >= quantile(avg_pop, 0.75) ~ "Large Population (Top 25%)",
+        avg_pop >= quantile(avg_pop, 0.5) ~ "Medium-Large Population (50-75%)",
+        avg_pop >= quantile(avg_pop, 0.25) ~ "Medium-Small Population (25-50%)",
+        TRUE ~ "Small Population (Bottom 25%)"
+      ))
+    
+    # Create a list of plots
+    plot_list <- list()
+    
+    for(group in unique(time_data$pop_group)) {
+      group_data <- time_data %>% filter(pop_group == group)
+      
+      p <- plot_ly(group_data, 
+                   x = ~year, 
+                   y = ~population, 
+                   color = ~NAME, 
+                   type = 'scatter', 
+                   mode = 'lines') %>%
+        layout(title = group,
+               xaxis = list(title = "Year"),
+               yaxis = list(title = "Population"))
+      
+      plot_list[[group]] <- p
+    }
+    
+    # Combine plots using subplot
+    subplot(plot_list, nrows = 2, shareX = TRUE, shareY = FALSE) %>%
+      layout(
+        showlegend = TRUE,
+        title = paste("Population Trends by State:",
+                      if(input$race_state == "ALL RACES") "All Races" else input$race_state,
+                      "-", input$origin_state, "-", input$sex_state),
+        height = 800
+      )
+  })
+  
+  # County time series
+  output$county_time_series <- renderPlotly({
+    req(input$demographic, input$state_filter)
+    
+    time_data <- county_long
+    
+    if (!is.null(input$state_filter) && input$state_filter != "") {
+      time_data <- time_data %>% filter(state == input$state_filter)
+    }
+    
+    # Calculate state-specific quantiles for better grouping
+    quantiles <- time_data %>%
+      group_by(county) %>%
+      summarize(avg_pop = mean(total_population)) %>%
+      pull(avg_pop) %>%
+      quantile(probs = c(0.25, 0.5, 0.75))
+    
+    time_data <- time_data %>%
+      group_by(county) %>%
+      mutate(avg_pop = mean(total_population)) %>%
+      ungroup() %>%
+      mutate(pop_group = case_when(
+        avg_pop >= quantiles[3] ~ "Largest Counties (Top 25%)",
+        avg_pop >= quantiles[2] ~ "Large Counties (50-75%)",
+        avg_pop >= quantiles[1] ~ "Medium Counties (25-50%)",
+        TRUE ~ "Small Counties (Bottom 25%)"
+      ))
+    
+    # Create a list of plots
+    plot_list <- list()
+    
+    for(group in unique(time_data$pop_group)) {
+      group_data <- time_data %>% filter(pop_group == group)
+      
+      p <- plot_ly(group_data, 
+                   x = ~as.numeric(year), 
+                   y = ~.data[[input$demographic]], 
+                   color = ~county, 
+                   type = 'scatter', 
+                   mode = 'lines') %>%
+        layout(title = group,
+               xaxis = list(title = "Year"),
+               yaxis = list(title = gsub("_", " ", tools::toTitleCase(input$demographic))))
+      
+      plot_list[[group]] <- p
+    }
+    
+    # Combine plots using subplot
+    subplot(plot_list, nrows = 2, shareX = TRUE, shareY = FALSE) %>%
+      layout(
+        showlegend = TRUE,
+        title = if(!is.null(input$state_filter) && input$state_filter != "") {
+          paste("County-Level Trends in", input$state_filter)
+        } else {
+          "County-Level Population Trends - All States"
+        },
+        height = 800
+      )
+  })
+  
+  #####################################
+  # COMPOSITION ANALYSIS
+  #####################################
+  
+  # Area composition
+  output$racial_composition_area <- renderPlotly({
+    req(filtered_ts_data())
+    
+    data <- filtered_ts_data() %>%
+      group_by(year) %>%
+      summarize(
+        White = sum(white_population),
+        Black = sum(black_population),
+        Asian = sum(asian_population),
+        Native = sum(native_population),
+        Pacific = sum(pacific_population),
+        Multiracial = sum(multiracial_population),
+        Hispanic = sum(hispanic_population)
+      ) %>%
+      pivot_longer(
+        cols = -year,
+        names_to = "Race",
+        values_to = "Population"
+      )
+    
+    p <- ggplot(data, aes(x = as.numeric(year), y = Population, fill = Race)) +
+      geom_area(position = "stack") +
+      scale_fill_brewer(palette = "Set3") +
+      theme_minimal() +
+      theme(
+        plot.background = element_rect(fill = "white", color = NA),
+        panel.background = element_rect(fill = "white", color = NA),
+        axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 14),
+        axis.text.x = element_text(size = 12),
+        axis.title.x = element_text(size = 14),
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 14),
+        plot.title = element_text(size = 16),
+        legend.position = "right"
+      ) +
+      labs(
+        title = if(input$state_filter_ts != "") {
+          paste("Racial Composition Over Time in", input$state_filter_ts)
+        } else {
+          "Racial Composition Over Time - All States"
+        },
+        x = "Year",
+        y = "Population"
+      ) +
+      scale_y_continuous(labels = scales::comma)
+    
+    ggplotly(p)
+  })
+  
+  # Percentage composition
+  output$racial_composition_percent <- renderPlotly({
+    req(filtered_ts_data())
+    
+    data <- filtered_ts_data() %>%
+      group_by(year) %>%
+      summarize(
+        White = sum(white_population),
+        Black = sum(black_population),
+        Asian = sum(asian_population),
+        Native = sum(native_population),
+        Pacific = sum(pacific_population),
+        Multiracial = sum(multiracial_population),
+        Hispanic = sum(hispanic_population)
+      ) %>%
+      mutate(Total = White + Black + Asian + Native + Pacific + Multiracial + Hispanic) %>%
+      pivot_longer(
+        cols = -c(year, Total),
+        names_to = "Race",
+        values_to = "Population"
+      ) %>%
+      group_by(year) %>%
+      mutate(Percentage = (Population / Total) * 100)
+    
+    # Debug print
+    print("Percentage data dimensions:")
+    print(dim(data))
+    
+    p <- ggplot(data, aes(x = as.numeric(year), y = Percentage, color = Race)) +
+      geom_line(linewidth = 1) +
+      scale_color_brewer(palette = "Set3") +
+      theme_minimal() +
+      theme(
+        plot.background = element_rect(fill = "white", color = NA),
+        panel.background = element_rect(fill = "white", color = NA),
+        axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 14),
+        axis.text.x = element_text(size = 12),
+        axis.title.x = element_text(size = 14),
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 14),
+        plot.title = element_text(size = 16),
+        legend.position = "right"
+      ) +
+      labs(
+        title = if(input$state_filter_ts != "") {
+          paste("Racial Composition (%) Over Time in", input$state_filter_ts)
+        } else {
+          "Racial Composition (%) Over Time - All States"
+        },
+        x = "Year",
+        y = "Percentage of Total Population"
+      ) +
+      scale_y_continuous(
+        labels = scales::label_number(suffix = "%"),
+        limits = c(0, 100)
+      )
+    
+    ggplotly(p)
+  })
+  
+  # Population ratios
+  output$population_ratios <- renderPlotly({
+    req(input$state_filter_ts)
+    
+    # Get data and handle "All States"
+    data <- county_long
+    if (input$state_filter_ts != "ALL") {
+      data <- data %>% filter(state == input$state_filter_ts)
+    }
+    
+    # Calculate ratios
+    data <- data %>%
+      group_by(year) %>%
+      summarize(
+        White = sum(white_population),
+        Black = sum(black_population),
+        Asian = sum(asian_population),
+        Native = sum(native_population),
+        Pacific = sum(pacific_population),
+        Multiracial = sum(multiracial_population),
+        Hispanic = sum(hispanic_population),
+        Total = sum(total_population)
+      ) %>%
+      mutate(across(-c(year, Total), ~./Total * 100)) %>%
+      pivot_longer(
+        -c(year, Total),
+        names_to = "Race",
+        values_to = "Ratio"
+      )
+    
+    p <- ggplot(data, aes(x = as.numeric(year), y = Ratio, color = Race)) +
+      geom_line() +
+      labs(
+        title = if(input$state_filter_ts == "ALL") "Population Ratios - All States" 
+        else paste("Population Ratios -", input$state_filter_ts),
+        x = "Year",
+        y = "Percentage of Total Population"
+      ) +
+      theme_minimal()
+    
+    ggplotly(p)
+  })
+  
+  #####################################
+  # STATISTICAL ANALYSIS
+  #####################################
+  
+  # Growth rates
+  output$growth_rates <- renderPlotly({
+    req(input$state_filter_ts)
+    
+    data <- county_long
+    if (input$state_filter_ts != "ALL") {
+      data <- data %>% filter(state == input$state_filter_ts)
+    }
+    
+    # Calculate growth rates for total population
+    data <- data %>%
+      group_by(year) %>%
+      summarize(
+        White = sum(white_population),
+        Black = sum(black_population),
+        Asian = sum(asian_population),
+        Native = sum(native_population),
+        Pacific = sum(pacific_population),
+        Multiracial = sum(multiracial_population),
+        Hispanic = sum(hispanic_population)
+      ) %>%
+      pivot_longer(
+        -year,
+        names_to = "Race",
+        values_to = "Population"
+      ) %>%
+      group_by(Race) %>%
+      arrange(year) %>%
+      mutate(
+        Growth_Rate = (Population - lag(Population)) / lag(Population) * 100
+      )
+    
+    p <- ggplot(data, aes(x = as.numeric(year), y = Growth_Rate, color = Race)) +
+      geom_line(linewidth = 1) +
+      geom_point()
+    
+    ggplotly(p)
+  })
+  
+  # Lag analysis
+  output$feasts_lag <- renderPlotly({
+    req(input$state_filter_lag)
+    
+    # Get data and handle "All States"
+    data <- county_long
+    if (input$state_filter_lag != "ALL") {
+      data <- data %>% filter(state == input$state_filter_lag)
+    }
+    
+    # Aggregate data properly
+    ts_data <- data %>%
+      group_by(year) %>%
+      summarize(Population = sum(total_population)) %>%
+      mutate(year = as.numeric(year)) %>%
+      arrange(year) %>%
+      as_tsibble(index = year)
+    
+    if(nrow(ts_data) > 0) {
+      p <- ts_data %>%
+        gg_lag(Population, geom = "point", lag = 1:4) +
+        theme_minimal() +
+        labs(title = if(input$state_filter_lag == "ALL") "Lag Plot - All States" 
+             else paste("Lag Plot -", input$state_filter_lag))
+      
+      ggplotly(p)
+    }
+  })
+  
+
+  # Autocorrelation (ACF plot)
+  output$feasts_acf <- renderPlotly({
+    req(input$state_filter_lag)
+    
+    # Get and prepare data
+    ts_data <- county_long
+    if (input$state_filter_lag != "ALL") {
+      ts_data <- ts_data %>% filter(state == input$state_filter_lag)
+    }
+    
+    # Group and summarize
+    ts_data <- ts_data %>%
+      group_by(year) %>%
+      summarize(Population = sum(total_population)) %>%
+      mutate(year = as.numeric(year)) %>%
+      arrange(year) %>%
+      as_tsibble(index = year) %>%
+      mutate(diff_pop = Population - lag(Population)) %>%
+      filter(!is.na(diff_pop))
+    
+    # Calculate ACF values
+    acf_result <- forecast::Acf(ts_data$diff_pop, plot = FALSE, lag.max = 4)
+    
+    # Create data frame with matching dimensions
+    acf_df <- data.frame(
+      lag = seq_along(acf_result$acf) - 1,  # Start from lag 0
+      acf = acf_result$acf
+    )
+    
+    # Create plot
+    p <- ggplot(acf_df, aes(x = lag, y = acf)) +
+      geom_hline(yintercept = 0) +
+      geom_hline(yintercept = c(1.96/sqrt(nrow(ts_data)), 
+                                -1.96/sqrt(nrow(ts_data))), 
+                 linetype = "dashed", color = "blue") +
+      geom_segment(aes(xend = lag, yend = 0)) +
+      geom_point() +
+      theme_minimal() +
+      labs(
+        title = if(input$state_filter_lag == "ALL") 
+          "ACF Plot - All States" 
+        else paste("ACF Plot -", input$state_filter_lag),
+        x = "Lag",
+        y = "ACF"
+      ) +
+      scale_x_continuous(breaks = function(x) seq(from = 0, to = max(x), by = 1))
+    
+    ggplotly(p)
+  })
+  
+  # Time series Decomposition
+  output$decomposition_plot <- renderPlotly({
+    req(filtered_decomp_data())
+    
+    # Proper decomposition using STL
+    dcmp <- filtered_decomp_data() %>%
+      model(
+        STL(value ~ trend(window = 13) + 
+              season(period = "year"),
+            robust = TRUE)
+      ) %>%
+      components()
+    
+    # Create plot with proper scaling
+    p <- autoplot(dcmp) +
+      theme_minimal() +
+      labs(
+        title = if(input$state_filter_decomp != "") {
+          paste("Time Series Decomposition for", input$state_filter_decomp)
+        } else {
+          "Time Series Decomposition - All States"
+        },
+        y = gsub("_", " ", tools::toTitleCase(input$demographic_decomp))
+      ) +
+      scale_y_continuous(labels = scales::comma) +
+      scale_x_continuous(limits = c(2011, 2023))  # Set correct date range
+    
+    ggplotly(p)
+  })
+  
+  # Forecasting
+  output$forecast_plot <- renderPlotly({
+    req(filtered_decomp_data())
+    
+    # Fit multiple models with different specifications
+    fit <- filtered_decomp_data() %>%
+      model(
+        `ETS Auto` = ETS(value),
+        `ETS with Trend` = ETS(value ~ error("A") + trend("A") + season("N")),
+        `ETS with Damped Trend` = ETS(value ~ error("A") + trend("Ad") + season("N"))
+      )
+    
+    # Generate forecasts
+    fc <- fit %>% 
+      forecast(h = input$forecast_years)
+    
+    # Create plot with prediction intervals
+    p <- autoplot(fc, filtered_decomp_data()) +
+      theme_minimal() +
+      labs(
+        title = if(input$state_filter_decomp != "") {
+          paste("Population Forecasts for", input$state_filter_decomp)
+        } else {
+          "Population Forecasts - All States"
+        },
+        y = gsub("_", " ", tools::toTitleCase(input$demographic_decomp)),
+        x = "Year"
+      ) +
+      scale_y_continuous(labels = scales::comma)
+    
+    ggplotly(p) %>%
+      layout(
+        showlegend = TRUE,
+        legend = list(orientation = "h", y = -0.2),
+        hoverlabel = list(bgcolor = "white")
+      )
+  })
+  # Model diagnostics
+  output$model_diagnostics <- renderPlotly({
+    req(filtered_decomp_data())
+    
+    # Fit model and get residuals
+    fit <- filtered_decomp_data() %>%
+      model(ETS = ETS(value)) %>%
+      augment()
+    
+    # Create diagnostic plots
+    p <- fit %>%
+      ggplot(aes(x = year)) +
+      geom_line(aes(y = .resid, color = "Residuals")) +
+      geom_hline(yintercept = 0, linetype = "dashed") +
+      theme_minimal() +
+      labs(
+        title = "Model Diagnostics",
+        y = "Residuals",
+        color = ""
+      )
+    
+    ggplotly(p)
+  })
+  
+  # Regression Models
+  output$regression_plot <- renderPlotly({
+    req(input$state_filter_reg, input$demographic_reg)
+    
+    # Get and prepare data
+    data <- county_long
+    
+    # Handle "All States" case
+    if (!is.null(input$state_filter_reg) && input$state_filter_reg != "ALL") {
+      data <- data %>% filter(state == input$state_filter_reg)
+    }
+    
+    # Aggregate data by year
+    data_agg <- data %>%
+      group_by(year) %>%
+      summarize(
+        population = sum(!!sym(input$demographic_reg))
+      ) %>%
+      mutate(year = as.numeric(year))
+    
+    # Base plot
+    p <- ggplot(data_agg, aes(x = year, y = population)) +
+      geom_point(alpha = 0.6) +
+      theme_minimal() +
+      theme(
+        plot.background = element_rect(fill = "white", color = NA),
+        panel.background = element_rect(fill = "white", color = NA),
+        axis.text = element_text(size = 12),
+        axis.title = element_text(size = 14),
+        plot.title = element_text(size = 16)
+      ) +
+      labs(
+        title = if(!is.null(input$state_filter_reg) && input$state_filter_reg != "ALL") {
+          paste("Population Trends in", input$state_filter_reg)
+        } else {
+          "Population Trends - All States"
+        },
+        x = "Year",
+        y = gsub("_", " ", tools::toTitleCase(input$demographic_reg))
+      ) +
+      scale_y_continuous(labels = scales::comma)
+    
+    # Add model fits based on selection
+    if(input$model_type %in% c("all", "loess")) {
+      p <- p + geom_smooth(
+        method = "loess",
+        formula = y ~ x,
+        se = TRUE,
+        color = "#3366CC",
+        linetype = "solid",
+        alpha = 0.2,
+        aes(text = "LOESS")
+      )
+    }
+    
+    if(input$model_type %in% c("all", "linear")) {
+      p <- p + geom_smooth(
+        method = "lm",
+        formula = y ~ x,
+        se = TRUE,
+        color = "#DC3912",
+        linetype = "dashed",
+        alpha = 0.2,
+        aes(text = "Linear")
+      )
+    }
+    
+    if(input$model_type %in% c("all", "spline")) {
+      p <- p + geom_smooth(
+        method = "gam",
+        formula = y ~ s(x, bs = "cs"),
+        se = TRUE,
+        color = "#109618",
+        linetype = "dotted",
+        alpha = 0.2,
+        aes(text = "Spline")
+      )
+    }
+    
+    ggplotly(p) %>%
+      layout(
+        legend = list(orientation = "h", y = -0.2),
+        hoverlabel = list(bgcolor = "white")
+      )
+  })
+  
+  # Update the model_summary output similarly
+  output$model_summary <- renderPrint({
+    req(input$state_filter_reg, input$demographic_reg)
+    
+    # Get and prepare data
+    data <- county_long
+    
+    # Handle "All States" case
+    if (!is.null(input$state_filter_reg) && input$state_filter_reg != "ALL") {
+      data <- data %>% filter(state == input$state_filter_reg)
+    }
+    
+    # Aggregate data
+    data_agg <- data %>%
+      group_by(year) %>%
+      summarize(
+        population = sum(!!sym(input$demographic_reg))
+      ) %>%
+      mutate(year = as.numeric(year))
+    
+    cat("\nRegression Analysis Summary\n")
+    cat("========================\n\n")
+    
+    if(input$model_type %in% c("all", "linear")) {
+      cat("Linear Regression Results:\n")
+      cat("-------------------------\n")
+      linear_model <- lm(population ~ year, data = data_agg)
+      print(summary(linear_model))
+      cat("\n")
+    }
+    
+    if(input$model_type %in% c("all", "loess")) {
+      cat("LOESS Model Details:\n")
+      cat("-------------------\n")
+      loess_model <- loess(population ~ year, data = data_agg, span = 0.75)
+      print(summary(loess_model))
+      cat("\n")
+    }
+    
+    if(input$model_type %in% c("all", "spline")) {
+      cat("Spline Model Summary:\n")
+      cat("--------------------\n")
+      spline_model <- gam(population ~ s(year, bs = "cs"), data = data_agg)
+      print(summary(spline_model))
+    }
+  })
+  
+  #####################################
+  # DEMOGRAPHIC DISTRIBUTIONS
+  #####################################
+  
+  # Bar chart
+  output$racial_bar <- renderPlotly({
+    req(input$state_filter_comp, input$year_filter_comp)
+    
+    data <- county_long %>%
+      filter(year == input$year_filter_comp)
+    
+    if (input$state_filter_comp != "ALL") {
+      data <- data %>% filter(state == input$state_filter_comp)
+    }
+    
+    # Calculate totals
+    data <- data %>%
+      summarize(
+        White = sum(white_population),
+        Black = sum(black_population),
+        Asian = sum(asian_population),
+        Native = sum(native_population),
+        Pacific = sum(pacific_population),
+        Multiracial = sum(multiracial_population),
+        Hispanic = sum(hispanic_population)
+      ) %>%
+      pivot_longer(
+        everything(),
+        names_to = "Race",
+        values_to = "Population"
+      )
+    
+    p <- ggplot(data, aes(x = Race, y = Population, fill = Race)) +
+      geom_bar(stat = "identity")
+    
+    ggplotly(p)
+  })
+  
+  # Pie chart
+  output$racial_pie <- renderPlotly({
+    req(input$state_filter_comp, input$year_filter_comp)
+    
+    # Filter data based on inputs
+    data <- county_long %>%
+      filter(year == input$year_filter_comp)
+    
+    if (input$state_filter_comp != "ALL") {
+      data <- data %>% filter(state == input$state_filter_comp)
+    }
+    
+    # Calculate totals and percentages
+    data <- data %>%
+      summarize(
+        White = sum(white_population),
+        Black = sum(black_population),
+        Asian = sum(asian_population),
+        Native = sum(native_population),
+        Pacific = sum(pacific_population),
+        Multiracial = sum(multiracial_population),
+        Hispanic = sum(hispanic_population)
+      ) %>%
+      pivot_longer(
+        everything(),
+        names_to = "Race",
+        values_to = "Population"
+      ) %>%
+      mutate(
+        Percentage = Population / sum(Population) * 100,
+        Label = paste0(Race, "\n", round(Percentage, 1), "%")
+      )
+    
+    plot_ly(data, 
+            labels = ~Race, 
+            values = ~Population,
+            type = 'pie',
+            marker = list(colors = brewer.pal(n = 8, name = "Set3")),
+            textposition = 'inside',
+            textinfo = 'label+percent',
+            hoverinfo = 'text',
+            text = ~paste(
+              Race, 
+              "\nPopulation:", scales::comma(Population),
+              "\nPercentage:", sprintf("%.1f%%", Percentage)
+            )) %>%
+      layout(
+        title = list(
+          text = if(input$state_filter_comp != "") {
+            paste("Racial Composition in", input$state_filter_comp)
+          } else {
+            "Racial Composition - All States"
+          }
+        ),
+        showlegend = FALSE,
+        paper_bgcolor = "white",
+        plot_bgcolor = "white"
+      )
+  })
+}
+```
+
+Run
+```{r}
+library(shiny)
+runApp()
+```
